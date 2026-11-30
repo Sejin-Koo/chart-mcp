@@ -672,42 +672,106 @@ def waterfall_sum_notes(cats, bars, dec):
     return out
 
 
+def _waterfall_groups(o, n):
+    """options.groups: [{name, size}] — 시나리오처럼 같은 다리를 여러 번 나란히 그릴 때(1.7.3). 묶음마다 0부터 다시 쌓고,
+    묶음 사이를 띄우고 연결선을 끊고, 항목 이름 아래에 묶음 이름을 한 번 쓴다."""
+    g = o.get("groups")
+    if not g:
+        return None
+    out, i = [], 0
+    for k, x in enumerate(as_list(g, "options.groups")):
+        if isinstance(x, dict):
+            name, size = str(x.get("name", "")), x.get("size")
+        else:
+            raise ValueError("options.groups는 [{\"name\": \"낙관\", \"size\": 3}, …] 모양입니다")
+        try:
+            size = int(size)
+        except (TypeError, ValueError):
+            raise ValueError(f"options.groups[{k}].size가 정수가 아닙니다")
+        out.append((name, i, i + size))
+        i += size
+    if i != n:
+        raise ValueError(f"options.groups size 합계({i})가 항목 수({n})와 다릅니다")
+    return out
+
+
 def draw_waterfall(args: dict, o: dict) -> Result:
     cats = categories(args)
     ser = series(args, len(cats))
     title, sub = args.get("title"), args.get("subtitle")
     deltas = ser[0]["values"]
-    bars, notes = waterfall_bars(cats, deltas, o)
+    n = len(cats)
+    groups = _waterfall_groups(o, n)
+    if groups:
+        bars, notes, gi = [], [], []
+        for k, (gname, a, b) in enumerate(groups):
+            bb, nn = waterfall_bars(cats[a:b], deltas[a:b], o)
+            bars += bb
+            notes += [f"{gname}: {t}" for t in nn]
+            gi += [k] * (b - a)
+    else:
+        bars, notes = waterfall_bars(cats, deltas, o)
+        gi = [0] * n
     col = {"total": st.NAVY, "up": st.TEAL, "down": st.ORANGE}
     dec = o.get("decimals")
     dec = int(dec) if dec is not None else max(_input_decimals(deltas), 0 if all(float(b[3]).is_integer() for b in bars) else 1)
-    notes += waterfall_sum_notes(cats, bars, dec)
-    n = len(cats)
-    with figure(3.3, o) as fig:
+    if groups:
+        for gname, a, b in groups:
+            notes += [f"{gname}: {t}" for t in waterfall_sum_notes(cats[a:b], bars[a:b], dec)]
+    else:
+        notes += waterfall_sum_notes(cats, bars, dec)
+    GAP = 0.8
+    xs = [i + GAP * gi[i] for i in range(n)]
+    shown = list(cats)
+    if groups:  # 묶음 이름이 아래 줄에 오므로 항목 이름을 기울이지 않게 두 줄로(가운데 빈칸에서 나눔)
+        def wrap2(c):
+            c = str(c)
+            if "\n" in c or len(c) <= 4 or " " not in c:
+                return c
+            sp = [k for k, ch in enumerate(c) if ch == " "]
+            k = min(sp, key=lambda k: abs(k - len(c) / 2))
+            return c[:k] + "\n" + c[k + 1:]
+        shown = [wrap2(c) for c in cats]
+    lines = max(str(c).count("\n") + 1 for c in shown)
+    with figure(3.3 + (0.25 if groups else 0), o) as fig:
         top = top_for(fig, title, sub, o, True)
-        ax = fig.add_axes([0.09, 0.15, 0.88, top - 0.17])
+        bot = 0.15 + (0.08 + 0.03 * lines if groups else 0)
+        ax = fig.add_axes([0.09, bot, 0.88, top - bot - 0.02])
         style_axes(ax, grid="y")
         tops = []
         for i, (b, hgt, k, lv) in enumerate(bars):
-            ax.bar(i, hgt, bottom=b, color=col[k], width=0.6, zorder=2)
-            t = st.fmt(lv, dec) if k == "total" else ("+" if lv >= 0 else "") + st.fmt(lv, dec)
-            ax.text(i, b + hgt, t, ha="center", va="bottom", fontsize=st.LABEL_SIZE, fontweight="bold", color=col[k])
+            ax.bar(xs[i], hgt, bottom=b, color=col[k], width=0.6, zorder=2)
+            zero = k != "total" and round(lv, dec) == 0
+            t = st.fmt(lv, dec) if (k == "total" or zero) else ("+" if lv >= 0 else "") + st.fmt(lv, dec)
+            ax.text(xs[i], b + hgt, t, ha="center", va="bottom", fontsize=st.LABEL_SIZE, fontweight="bold", color=st.MUTED if zero else col[k])
             tops.append(b + hgt)
-            if i < n - 1:
+            if i < n - 1 and gi[i + 1] == gi[i]:
                 lvl = b + hgt if k != "down" else b
                 if k == "total":
                     lvl = b + hgt
-                ax.plot([i + 0.3, i + 0.7], [lvl, lvl], color=st.MUTED, lw=0.8, ls=":")
-        ax.set_xticks(range(n), cats)
+                ax.plot([xs[i] + 0.3, xs[i + 1] - 0.3], [lvl, lvl], color=st.MUTED, lw=0.8, ls=":")
+        ax.set_xticks(xs, shown)
+        ax.set_xlim(xs[0] - 0.6, xs[-1] + 0.6)
+        if groups:
+            for k, (gname, a, b) in enumerate(groups):
+                cx = (xs[a] + xs[b - 1]) / 2
+                ax.annotate(gname, xy=(cx, 0), xycoords=("data", "axes fraction"), xytext=(0, -(8 + 12 * lines)),
+                            textcoords="offset points", ha="center", va="top", fontsize=st.FONT_SIZE + 1, fontweight="bold", color=st.INK)
+                if k:
+                    ax.axvline((xs[a - 1] + xs[a]) / 2, color="#BFBFBF", lw=0.8, zorder=1)
         ax.set_ylim(min(0, min(b for b, *_ in bars)), max(tops) * 1.15)
         ax.yaxis.set_major_formatter(num_formatter())
         axis_unit(ax, args.get("unit"))
-        legend_top(fig, [("합계", st.NAVY, "patch"), ("증가", st.TEAL, "patch"), ("감소", st.ORANGE, "patch")], title, sub, o)
+        used = {k for (b, h, k, lv) in bars if k == "total" or round(lv, dec) != 0}  # 쓰지 않은 색은 범례에서 뺀다(1.7.3)
+        legend_top(fig, [(nm, c, "patch") for nm, c, k in (("합계", st.NAVY, "total"), ("증가", st.TEAL, "up"), ("감소", st.ORANGE, "down")) if k in used],
+                   title, sub, o)
         put_title(fig, title, sub, o)
         png = to_png(fig)
-    rows = [[c, b[3], b[2] == "total" and "합계" or ("증가" if b[2] == "up" else "감소")] for c, b in zip(cats, bars)]
+    names = [(f"{groups[gi[i]][0]} {c}" if groups else c) for i, c in enumerate(cats)]
+    rows = [[c, b[3], b[2] == "total" and "합계" or ("증가" if b[2] == "up" else "감소")] for c, b in zip(names, bars)]
     r = Result(png, notes, table=(["항목", ser[0]["name"], "구분"], rows))
     r.label_decimals = dec  # 엑셀 라벨 자리(같은 자리로)
+    r.waterfall_groups = [g[2] - g[1] for g in groups] if groups else None
     return r
 
 
