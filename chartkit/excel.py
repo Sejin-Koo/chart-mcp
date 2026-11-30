@@ -89,6 +89,26 @@ def _labels(s, pos=None, num="#,##0"):
         s.dLbls.position = pos
 
 
+def _nf_col(rows, idx):
+    """열 값의 소수 자리로 라벨 형식(그림과 같은 규칙 decimals_of — 1.7.2. 전에는 '#,##0' 고정이라 13.17이 '13'으로 나왔다)."""
+    from .render.common import decimals_of
+    vals = []
+    for x in rows:
+        v = x[idx] if idx < len(x) else None
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            vals.append(v)
+    d = decimals_of(vals)
+    return "#,##0" + ("." + "0" * d if d else "")
+
+
+def _formula(ws, row, col, formula, value):
+    """수식 셀 + 계산값 기억. openpyxl은 수식의 계산값(<v>)을 쓰지 못해, 다시 계산하지 않는 화면(웹 Excel·OneDrive 미리보기·
+    PDF 변환)에서 빈칸이 됐다 — 풋볼필드 막대·오차막대가 사라짐(1.7.2, Office 변환 실측). finish()가 계산값을 넣는다."""
+    c = ws.cell(row, col, formula)
+    ws.parent.__dict__.setdefault("_formula_values", {}).setdefault(ws.title, {})[c.coordinate] = value
+    return c
+
+
 def _nice(lo, hi, n=5):
     """축 최소값·눈금 간격을 1·2·2.5·5×10^k로(예: 47,900 → 46,000·2,000)."""
     import math
@@ -226,6 +246,8 @@ def _tick_low(pos):
     return f
 
 
+_VARY_TYPES = ("barChart", "bar3DChart", "lineChart", "line3DChart", "areaChart", "area3DChart", "scatterChart", "radarChart", "bubbleChart")
+
 def polish_chart_xml(x: str) -> str:
     """읽기 좋게 다듬기(1.3.0 — 2026-11-24 사용자 Excel 점검: 범례가 그림 위에 겹침, 남색 막대 위 검은 숫자 등).
     - 숫자 형식: openpyxl은 numFmt의 필수 속성 sourceLinked를 빼고 써 Excel이 형식을 무시한다("1000" — 쉼표 없음).
@@ -268,6 +290,10 @@ def polish_chart_xml(x: str) -> str:
                         hidden_entries.append(i)
             elif kind == "none":
                 hidden_entries.append(sid)
+                # 범례 항목 삭제(legendEntry)를 웹 Excel이 따르지 않아 '바닥(투명)' 글이 남았다(1.7.2, Office 변환 실측) — 이름도 비운다
+                mt = re.match(r"(<idx val=\"\d+\"\s*/><order val=\"\d+\"\s*/>)<tx>.*?</tx>", s, re.S)
+                if mt:
+                    s = mt.group(1) + "<tx><v> </v></tx>" + s[mt.end():]
             # 반투명
             alpha = None
             if overlay_bar:
@@ -322,6 +348,14 @@ def polish_chart_xml(x: str) -> str:
             new.append("<ser>" + s + "</ser>")
         for old, nw in zip(sers, new):
             body = body.replace(old, nw, 1)
+        # 점마다 다른 색(varyColors): openpyxl은 비워 두면 쓰지 않고 Excel은 '켬'으로 읽는다 — 계열 하나짜리 막대·분산형·꺾은선의
+        # 범례가 항목·x값 목록으로 바뀌고 점 색이 제각각이 됐다(1.7.2, Office 변환 실측: 롤리팝·산점도·거품·오차막대 등). 원·도넛 밖은 끈다.
+        if typ in _VARY_TYPES:
+            if re.search(r"<varyColors val=\"1\"\s*/>", body):
+                body = re.sub(r"<varyColors val=\"1\"\s*/>", '<varyColors val="0"/>', body)
+            elif "<varyColors" not in body and "<ser>" in body:
+                k = body.find("<ser>")
+                body = body[:k] + '<varyColors val="0"/>' + body[k:]
         return f"<{typ}>{body}</{typ}>"
 
     x = re.sub(r"<(\w+Chart)>(.*?)</\1>", group, x, flags=re.S)
@@ -434,6 +468,8 @@ def finish(data: bytes, wb) -> bytes:
     openpyxl이 못 쓰는 '셀 값 라벨'(c15:datalabelsRange) 넣기.
     wb._range_labels: [{sheet, series(계열 이름), ref(라벨 셀 범위), texts}]"""
     items = getattr(wb, "_range_labels", None) or []
+    fvals = getattr(wb, "_formula_values", None) or {}
+    sheet_file = {f"xl/worksheets/sheet{i + 1}.xml": ws.title for i, ws in enumerate(wb.worksheets)}
     import re
     import zipfile
     zin = zipfile.ZipFile(io.BytesIO(data))
@@ -441,6 +477,14 @@ def finish(data: bytes, wb) -> bytes:
     zout = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
     for info in zin.infolist():
         b = zin.read(info.filename)
+        if fvals.get(sheet_file.get(info.filename)):
+            x = b.decode("utf-8")
+            for ref, val in fvals[sheet_file[info.filename]].items():
+                if val is None:
+                    continue
+                v = f"<v>{float(val)!r}</v>" if not float(val).is_integer() else f"<v>{int(val)}</v>"
+                x = re.sub(rf'(<c r="{ref}"[^>]*>)(<f>[^<]*</f>)(?:<v\s*/>|<v>[^<]*</v>)?', lambda m: m.group(1) + m.group(2) + v, x, count=1)
+            b = x.encode("utf-8")
         if info.filename.startswith("xl/charts/chart") and info.filename.endswith(".xml"):
             x = b.decode("utf-8")
             changed = False
@@ -516,7 +560,7 @@ def _category(ws, r, ct, head, rows, last):
             tgt = ln if (right or kind in ("line", "area")) and kind != "bar" else bar
             ser = Series(_ref(ws, 2 + j, T0 + 1, 2 + j, last), title=name)
             _color(ser, PAL[j % 6], line=tgt is ln, fill=not (tgt is ln and kind == "line"))
-            _labels(ser, "outEnd" if tgt is bar else "t")
+            _labels(ser, "outEnd" if tgt is bar else "t", _nf_col(rows, 1 + j))
             tgt.series.append(ser)
         bar.set_categories(cats)
         ln.set_categories(cats)
@@ -536,12 +580,12 @@ def _category(ws, r, ct, head, rows, last):
                 ser.marker.graphicalProperties.solidFill = "262626"
                 ser.marker.graphicalProperties.line.solidFill = "262626"
                 ser.smooth = False
-                _labels(ser, "t")
+                _labels(ser, "t", _nf_col(rows, 1 + j))
                 ln.series.append(ser)
             else:
                 _color(ser, PAL[j % 6])
                 if n <= 20:
-                    _labels(ser, "ctr")
+                    _labels(ser, "ctr", _nf_col(rows, 1 + j))
                 bar.series.append(ser)
         bar.set_categories(cats)
         ln.set_categories(cats)
@@ -588,7 +632,7 @@ def _category(ws, r, ct, head, rows, last):
             if ct == "area_percent" and n <= 20:  # 1.7.1 B-04: 띠 안 비중(%) — 영역은 라벨 자리(dLblPos)를 지정할 수 없어 기본 자리(가운데)
                 _labels(ser, None, "0.0")
             if isinstance(ch, BarChart) and n <= 20:
-                _labels(ser, "outEnd" if ch.grouping == "clustered" else "ctr")
+                _labels(ser, "outEnd" if ch.grouping == "clustered" else "ctr", _nf_col(rows, 1 + j))
         ch.series.append(ser)
     ch.set_categories(cats)
     if ct == "bump":
@@ -778,17 +822,18 @@ def _xy(ws, r, ct, head, rows, last):
 
 
 def _waterfall(ws, r, ct, head, rows, last):
-    """합계·증가·감소 + 투명 바닥 계열을 옆 열에 계산해 누적 막대로."""
-    a, o = r.meta["args"], r.meta["options"]
-    cats = [x[0] for x in rows]
-    totals = set(str(t) for t in (o.get("totals") or [])) or {cats[0], cats[-1]}
+    """합계·증가·감소 + 투명 바닥 계열을 옆 열에 계산해 누적 막대로.
+    합계 여부는 그림과 같은 판정(표의 '구분' 열)을 쓴다 — 중간 소계(빈 값) 포함(1.7.2).
+    라벨 자리는 그림과 같게(입력 소수 자리, 1.7.2 — 전에는 정수 고정이라 +8·+4…를 더해도 합계가 안 맞았다)."""
     col = len(head) + 2
+    dec = int(getattr(r, "label_decimals", 0) or 0)
+    nf = "#,##0" + ("." + "0" * dec if dec else "")
     for j, nm in enumerate(("바닥(투명)", "합계", "증가", "감소")):
         ws.cell(T0, col + j, nm).font = Font(name=FONT, bold=True)
     run = 0.0
-    for i, (c, v, _k) in enumerate(rows):
+    for i, (c, v, k) in enumerate(rows):
         rr = T0 + 1 + i
-        if c in totals:
+        if k == "합계":
             v = v if v is not None else run
             run = v
             vals = (0, v, None, None)
@@ -797,7 +842,9 @@ def _waterfall(ws, r, ct, head, rows, last):
             vals = (min(run, run + v), None, v if v > 0 else None, -v if v < 0 else None)
             run += v
         for j, x in enumerate(vals):
-            ws.cell(rr, col + j, x)
+            cell = ws.cell(rr, col + j, x)
+            if x is not None:
+                cell.number_format = nf
     ch = BarChart()
     ch.grouping = "stacked"
     ch.overlap = 100
@@ -808,7 +855,7 @@ def _waterfall(ws, r, ct, head, rows, last):
             ser.graphicalProperties.line.noFill = True
         else:
             _color(ser, c)
-            _labels(ser, "inEnd", {"2A9478": "+#,##0", "D2601A": "-#,##0"}.get(c, "#,##0"))
+            _labels(ser, "inEnd", {"2A9478": f"+{nf};;", "D2601A": f"-{nf};;"}.get(c, f"{nf};;"))
         ch.series.append(ser)
     ch.set_categories(_ref(ws, 1, T0 + 1, 1, last))
     return _style_chart(ch)
@@ -848,7 +895,7 @@ def _range_bars(ws, r, ct, head, rows, last):
         ws.cell(T0, col + 1, "폭(상단-하단)")
         for i, x in enumerate(rows):
             ws.cell(T0 + 1 + i, col, x[1])
-            ws.cell(T0 + 1 + i, col + 1, f"={get_column_letter(3)}{T0 + 1 + i}-{get_column_letter(2)}{T0 + 1 + i}")
+            _formula(ws, T0 + 1 + i, col + 1, f"={get_column_letter(3)}{T0 + 1 + i}-{get_column_letter(2)}{T0 + 1 + i}", x[2] - x[1])
     ch = BarChart()
     ch.type = "bar"
     ch.grouping = "stacked"
@@ -861,7 +908,7 @@ def _range_bars(ws, r, ct, head, rows, last):
     val = Series(_ref(ws, col + 1, T0 + 1, col + 1, last), title=ws.cell(T0, col + 1).value)
     _color(val, "2E5395")
     if ct == "funnel":
-        _labels(val, "ctr")
+        _labels(val, "ctr", _nf_col(rows, 1))
     ch.series.append(val)
     if ct == "gantt":
         # 막대 오른쪽에 기간 글(2026-11-24 — 엑셀 간트에 일정 글이 없다는 지적). 투명한 '글자 자리' 계열을 막대 끝에 잇고,
@@ -958,8 +1005,9 @@ def _errorbars(ws, r, ct, head, rows, last):
     ws.cell(T0, col + 1, "아래 오차")
     for i in range(len(rows)):
         rr = T0 + 1 + i
-        ws.cell(rr, col, f"=E{rr}-C{rr}")
-        ws.cell(rr, col + 1, f"=C{rr}-D{rr}")
+        x = rows[i]
+        _formula(ws, rr, col, f"=E{rr}-C{rr}", (x[4] - x[2]) if None not in (x[4], x[2]) else None)
+        _formula(ws, rr, col + 1, f"=C{rr}-D{rr}", (x[2] - x[3]) if None not in (x[2], x[3]) else None)
     plus = NumDataSource(numRef=NumRef(f=f"'{ws.title}'!${get_column_letter(col)}${T0 + 1}:${get_column_letter(col)}${last}"))
     minus = NumDataSource(numRef=NumRef(f=f"'{ws.title}'!${get_column_letter(col + 1)}${T0 + 1}:${get_column_letter(col + 1)}${last}"))
     if ct == "errorbar_bar":

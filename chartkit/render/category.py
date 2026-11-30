@@ -620,25 +620,68 @@ def draw_pie_family(ct: str, args: dict, o: dict) -> Result:
     return Result(png, notes, table=(head, rows))
 
 
-def draw_waterfall(args: dict, o: dict) -> Result:
-    cats = categories(args)
-    ser = series(args, len(cats))
-    title, sub = args.get("title"), args.get("subtitle")
-    deltas = ser[0]["values"]
-    totals = set(str(t) for t in as_list(o.get("totals"), "options.totals")) or {cats[0], cats[-1]}
+def _input_decimals(vals, cap: int = 2) -> int:
+    """입력 숫자에 적힌 소수 자리(최대 cap) — 7.64면 2. 표에 쓴 자리와 그림 숫자 자리를 맞춘다(1.7.2)."""
+    d = 0
+    for v in vals:
+        if v is None:
+            continue
+        t = f"{float(v):.6f}".rstrip("0")
+        d = max(d, len(t.split(".")[1]) if "." in t else 0)
+    return min(d, cap)
+
+
+def waterfall_bars(cats, deltas, o):
+    """폭포 막대 계산 — (아래, 높이, 종류, 라벨 값) 목록과 notes.
+    합계 막대: options.totals(없으면 처음·끝) + 중간의 빈 값(null)은 그 자리까지의 소계(1.7.2 — 전에는 '+0' 막대로 그렸다)."""
+    given = [str(t) for t in as_list(o.get("totals"), "options.totals")]
+    totals = set(given) or {cats[0], cats[-1]}
+    notes = []
+    auto = [c for c, d in zip(cats, deltas) if d is None and c not in totals]
+    if auto:
+        totals |= set(auto)
+        notes.append("빈 값으로 넣은 항목(" + ", ".join(auto) + ")은 그 자리까지의 소계 막대로 그렸습니다")
     run = 0.0
-    bars = []  # (bottom, height, kind, label_value)
+    bars = []
     for c, d in zip(cats, deltas):
         if c in totals:
             v = d if d is not None else run
+            if d is not None and bars and abs(d - run) > 1e-9:
+                notes.append(f"'{c}' 입력값 {st.fmt(d)}이 앞 요인을 더한 값 {st.fmt(run)}과 다릅니다 — 입력값으로 그렸습니다")
             run = v
             bars.append((0, v, "total", v))
         else:
             d = d or 0
             bars.append((min(run, run + d), abs(d), "up" if d >= 0 else "down", d))
             run += d
+    return bars, notes
+
+
+def waterfall_sum_notes(cats, bars, dec):
+    """반올림해 적은 숫자를 더해도 합계 숫자가 되는지 — 다르면 notes로 알린다(1.7.2)."""
+    out = []
+    shown = None
+    for c, (b, h, k, lv) in zip(cats, bars):
+        r = round(lv, dec)
+        if k == "total":
+            if shown is not None and abs(shown - r) > 10 ** -(dec + 3):
+                out.append(f"'{c}': 그림에 적은 숫자를 더하면 {shown:,.{dec}f}, 합계 표시는 {r:,.{dec}f}입니다(반올림 차이) — 본문 표에 원래 값을 함께 두세요")
+            shown = r
+        else:
+            shown = (shown or 0) + r
+    return out
+
+
+def draw_waterfall(args: dict, o: dict) -> Result:
+    cats = categories(args)
+    ser = series(args, len(cats))
+    title, sub = args.get("title"), args.get("subtitle")
+    deltas = ser[0]["values"]
+    bars, notes = waterfall_bars(cats, deltas, o)
     col = {"total": st.NAVY, "up": st.TEAL, "down": st.ORANGE}
-    dec = decimals_of([b[3] for b in bars])
+    dec = o.get("decimals")
+    dec = int(dec) if dec is not None else max(_input_decimals(deltas), 0 if all(float(b[3]).is_integer() for b in bars) else 1)
+    notes += waterfall_sum_notes(cats, bars, dec)
     n = len(cats)
     with figure(3.3, o) as fig:
         top = top_for(fig, title, sub, o, True)
@@ -663,7 +706,9 @@ def draw_waterfall(args: dict, o: dict) -> Result:
         put_title(fig, title, sub, o)
         png = to_png(fig)
     rows = [[c, b[3], b[2] == "total" and "합계" or ("증가" if b[2] == "up" else "감소")] for c, b in zip(cats, bars)]
-    return Result(png, table=(["항목", ser[0]["name"], "구분"], rows))
+    r = Result(png, notes, table=(["항목", ser[0]["name"], "구분"], rows))
+    r.label_decimals = dec  # 엑셀 라벨 자리(같은 자리로)
+    return r
 
 
 def draw_funnel(args: dict, o: dict) -> Result:
