@@ -84,6 +84,13 @@ def decimals_of(values) -> int:
     vals = [v for v in values if v is not None]
     if not vals:
         return 0
-    if all(float(v).is_integer() for v in vals):
-        return 0
-    return 1 if max(abs(v) for v in vals) >= 1 else 2
+    # 1.7.4(2026-11-30 사용자 지시 — 한 차트 안 숫자의 소수 자리를 모두 맞춤): 입력에 적힌 소수 자리(최대 2),
+    # 값이 100 이상이면 첫째 자리까지. 같은 축·같은 차트의 값을 모두 넣어 부른다(계열마다 따로 부르면 정수·소수가 섞여 합계가 안 맞아 보였다)
+    d = 0
+    for v in vals:
+        t = f"{abs(float(v)):.6f}".rstrip("0")
+        d = max(d, len(t.split(".")[1]) if "." in t and not t.endswith(".") else 0)
+    d = min(d, 2)
+    if max(abs(float(v)) for v in vals) >= 100:
+        d = min(d, 1)
+    return d

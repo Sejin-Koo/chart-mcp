@@ -120,6 +120,10 @@ def draw_line_family(ct: str, args: dict, o: dict) -> Result:
         bw = 0.7 if stacked or nbar <= 1 else 0.8 / nbar
         lab_mode = label_mode(o, n, len(ser))
         dec_all = decimals_of([v for s in ser for v in s["values"]])
+        # 1.7.4: 소수 자리는 축별로 한 번 — 같은 축의 계열(누적이면 합계까지)이 모두 같은 자리
+        _tot = [sum(v or 0 for v in col) for col in zip(*[s["values"] for s, r in zip(ser, right) if not r])] if stacked or ct == "bar_stacked_total" else []
+        dec_ax = {False: decimals_of([v for s, r in zip(ser, right) if not r for v in s["values"]] + _tot),
+                  True: decimals_of([v for s, r in zip(ser, right) if r for v in s["values"]])}
         line_labels = {}  # x -> [(key, y, text, color, axis)]
         leg = []
         vmax = 0.0
@@ -128,7 +132,7 @@ def draw_line_family(ct: str, args: dict, o: dict) -> Result:
             vals = np.array([np.nan if v is None else v for v in s["values"]], float)
             c = cols[i]
             k = kinds[i]
-            dec = decimals_of(s["values"])
+            dec = dec_ax[bool(right[i])]
             suffix = s.get("suffix", "")
             if k == "bar":
                 if stacked:
@@ -212,7 +216,7 @@ def draw_line_family(ct: str, args: dict, o: dict) -> Result:
         if ct == "bar_stacked_total":
             tot = cum.copy()
             ax.plot(x, tot, color=st.INK, lw=1.6, marker="o", markersize=4, zorder=4)
-            dec_t = decimals_of([float(v) for v in tot])
+            dec_t = dec_ax[False]
             for j in range(n):
                 ax.annotate(st.fmt(tot[j], dec_t), (j, tot[j]), xytext=(0, 6), textcoords="offset points", ha="center", va="bottom",
                             color=st.INK, fontsize=st.LABEL_SIZE, fontweight="bold", zorder=6)
@@ -620,15 +624,6 @@ def draw_pie_family(ct: str, args: dict, o: dict) -> Result:
     return Result(png, notes, table=(head, rows))
 
 
-def _input_decimals(vals, cap: int = 2) -> int:
-    """입력 숫자에 적힌 소수 자리(최대 cap) — 7.64면 2. 표에 쓴 자리와 그림 숫자 자리를 맞춘다(1.7.2)."""
-    d = 0
-    for v in vals:
-        if v is None:
-            continue
-        t = f"{float(v):.6f}".rstrip("0")
-        d = max(d, len(t.split(".")[1]) if "." in t else 0)
-    return min(d, cap)
 
 
 def waterfall_bars(cats, deltas, o):
@@ -714,7 +709,7 @@ def draw_waterfall(args: dict, o: dict) -> Result:
         gi = [0] * n
     col = {"total": st.NAVY, "up": st.TEAL, "down": st.ORANGE}
     dec = o.get("decimals")
-    dec = int(dec) if dec is not None else max(_input_decimals(deltas), 0 if all(float(b[3]).is_integer() for b in bars) else 1)
+    dec = int(dec) if dec is not None else decimals_of([v for v in deltas if v is not None] + [float(b[3]) for b in bars])  # 1.7.4: 증감·합계 모두 같은 자리(100 이상이면 첫째 자리까지)
     if groups:
         for gname, a, b in groups:
             notes += [f"{gname}: {t}" for t in waterfall_sum_notes(cats[a:b], bars[a:b], dec)]

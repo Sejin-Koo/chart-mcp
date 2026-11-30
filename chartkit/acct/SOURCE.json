@@ -1,6 +1,6 @@
 {
  "skill": "sys-file-builder",
- "version": "2026-11-28.1",
+ "version": "2026-11-30.1",
  "files": {
   "chart_png.py": "34b5305b0487608418731112f87d143f8a0e75c6aee383fbdcbdd0e6429197dc",
   "chart_declutter.py": "cb4964cbc2062ccc45b19ff1b35f3f0c4445138314fffe3268145f72350c3df0"
