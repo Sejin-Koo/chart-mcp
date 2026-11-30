@@ -89,6 +89,14 @@ def _labels(s, pos=None, num="#,##0"):
         s.dLbls.position = pos
 
 
+def _nf_cols(rows, idxs):
+    """여러 열(같은 축의 계열 전부)을 한 형식으로 — 1.7.4: 한 차트 안 숫자의 소수 자리를 맞춘다."""
+    from .render.common import decimals_of
+    vals = [x[i] for x in rows for i in idxs if i < len(x) and isinstance(x[i], (int, float)) and not isinstance(x[i], bool)]
+    d = decimals_of(vals)
+    return "#,##0" + ("." + "0" * d if d else "")
+
+
 def _nf_col(rows, idx):
     """열 값의 소수 자리로 라벨 형식(그림과 같은 규칙 decimals_of — 1.7.2. 전에는 '#,##0' 고정이라 13.17이 '13'으로 나왔다)."""
     from .render.common import decimals_of
@@ -552,6 +560,8 @@ def _category(ws, r, ct, head, rows, last):
         bar, ln = BarChart(), (AreaChart() if any(s.get("kind") == "area" for s in roles.values()) else LineChart())
         ln.y_axis.axId = 200
         ln.y_axis.crosses = "max"
+        _rt = [str(roles.get(head[1 + j], {}).get("axis", "")).lower() in ("right", "1", "secondary") for j in range(nser)]
+        _nf_ax = {r: _nf_cols(rows, [1 + j for j in range(nser) if _rt[j] == r]) for r in (False, True)}
         for j in range(nser):
             name = head[1 + j]
             s0 = roles.get(name, {})
@@ -560,7 +570,7 @@ def _category(ws, r, ct, head, rows, last):
             tgt = ln if (right or kind in ("line", "area")) and kind != "bar" else bar
             ser = Series(_ref(ws, 2 + j, T0 + 1, 2 + j, last), title=name)
             _color(ser, PAL[j % 6], line=tgt is ln, fill=not (tgt is ln and kind == "line"))
-            _labels(ser, "outEnd" if tgt is bar else "t", _nf_col(rows, 1 + j))
+            _labels(ser, "outEnd" if tgt is bar else "t", _nf_ax[right])
             tgt.series.append(ser)
         bar.set_categories(cats)
         ln.set_categories(cats)
@@ -580,12 +590,12 @@ def _category(ws, r, ct, head, rows, last):
                 ser.marker.graphicalProperties.solidFill = "262626"
                 ser.marker.graphicalProperties.line.solidFill = "262626"
                 ser.smooth = False
-                _labels(ser, "t", _nf_col(rows, 1 + j))
+                _labels(ser, "t", _nf_cols(rows, range(1, nser + 1)))
                 ln.series.append(ser)
             else:
                 _color(ser, PAL[j % 6])
                 if n <= 20:
-                    _labels(ser, "ctr", _nf_col(rows, 1 + j))
+                    _labels(ser, "ctr", _nf_cols(rows, range(1, nser + 1)))
                 bar.series.append(ser)
         bar.set_categories(cats)
         ln.set_categories(cats)
@@ -626,13 +636,13 @@ def _category(ws, r, ct, head, rows, last):
                 ser.graphicalProperties.line.dashStyle = "sysDot"
                 ser.marker = Marker(symbol="none")
             if n <= 12 and nser <= 3 and role not in ("lower", "upper"):
-                _labels(ser, "t", "#,##0.0#" if any(isinstance(x[1 + j], float) and not float(x[1 + j]).is_integer() for x in rows if x[1 + j] is not None) else "#,##0")
+                _labels(ser, "t", _nf_cols(rows, range(1, nser + 1)))
         else:
             _color(ser, c)
             if ct == "area_percent" and n <= 20:  # 1.7.1 B-04: 띠 안 비중(%) — 영역은 라벨 자리(dLblPos)를 지정할 수 없어 기본 자리(가운데)
                 _labels(ser, None, "0.0")
             if isinstance(ch, BarChart) and n <= 20:
-                _labels(ser, "outEnd" if ch.grouping == "clustered" else "ctr", _nf_col(rows, 1 + j))
+                _labels(ser, "outEnd" if ch.grouping == "clustered" else "ctr", _nf_cols(rows, range(1, nser + 1)))
         ch.series.append(ser)
     ch.set_categories(cats)
     if ct == "bump":
