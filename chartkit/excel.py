@@ -490,6 +490,14 @@ def finish(data: bytes, wb) -> bytes:
             for ref, val in fvals[sheet_file[info.filename]].items():
                 if val is None:
                     continue
+                if isinstance(val, str):  # 글·오류 계산값(P-01 막대 위 글·#N/A) — 셀 형식(t)을 함께 바꾼다
+                    t_ = "e" if val.startswith("#") else "str"
+                    v = f"<v>{_esc(val)}</v>"
+                    def rep_c(m, v=v, t_=t_):
+                        tag = re.sub(r'\s+t="[^"]*"', "", m.group(1))
+                        return tag[:-1] + f' t="{t_}">' + m.group(2) + v
+                    x = re.sub(rf'(<c r="{ref}"[^>]*>)(<f>[^<]*</f>)(?:<v\s*/>|<v>[^<]*</v>)?', rep_c, x, count=1)
+                    continue
                 v = f"<v>{float(val)!r}</v>" if not float(val).is_integer() else f"<v>{int(val)}</v>"
                 x = re.sub(rf'(<c r="{ref}"[^>]*>)(<f>[^<]*</f>)(?:<v\s*/>|<v>[^<]*</v>)?', lambda m: m.group(1) + m.group(2) + v, x, count=1)
             b = x.encode("utf-8")
@@ -1322,11 +1330,160 @@ def _violin_x(ws, r, ct, head, rows, last):
     return _style_chart(ch), c0 + 4
 
 
-SPECIAL = {"change_from_baseline": _cfb, "ae_comparison": _ae, "kpi_tiles": _kpi_x, "km": _km_x, "marimekko": _mekko_x, "violin": _violin_x}
+def _plan_actual_x(ws, r, ct, head, rows, last):
+    """계획 대비 실적(P-01) — 표의 달성률·누계는 수식, 차트 두 개(월별 겹친 막대·누계 꺾은선).
+    월별: 계획(주 축, 넓은 막대) 위에 보조 축(같은 눈금, 좁은 막대)으로 실적을 100% 이상·미만 두 계열로 나눠 겹친다(실적을 고치면 색도 따라 바뀜).
+    막대 위 글은 투명 '라벨 자리' 계열(계획·실적 중 큰 값)의 셀 값 라벨(실적 + 줄바꿈 + 달성률).
+    누계: 누계 계획(점선)·누계 실적(선) + 기준월(실적이 있는 마지막 달)만 글을 다는 셀 값 라벨, 점 아래 '연간 계획 대비'는 투명 계열."""
+    from openpyxl.chart.axis import ChartLines  # noqa: F401
+    pm = getattr(r, "plan_meta", {}) or {}
+    dec, cdec = int(pm.get("dec", 0)), int(pm.get("cdec", 0))
+    nf = "#,##0" + ("." + "0" * dec if dec else "")
+    cnf = "#,##0" + ("." + "0" * cdec if cdec else "")
+    n = len(rows)
+    r0, r1 = T0 + 1, last
+    b = int(pm.get("base", n - 1))
+    annual = pm.get("annual")
+    plan = [x[1] for x in rows]
+    act = [x[2] for x in rows]
+    rate = [(a_ / p_ * 100 if (a_ is not None and p_) else None) for a_, p_ in zip(act, plan)]  # 계산값은 반올림하지 않은 값(재계산과 같게)
+    cp = [x[4] for x in rows]
+    ca = [x[5] for x in rows]
+    # 표: 달성률·누계 수식(계산값도 함께 — 다시 계산하지 않는 화면용)
+    for i in range(n):
+        rr = r0 + i
+        _formula(ws, rr, 4, f'=IF(C{rr}="","",C{rr}/B{rr}*100)', rate[i]).number_format = "0.0"
+        _formula(ws, rr, 5, f"=SUM($B${r0}:B{rr})", cp[i]).number_format = cnf
+        _formula(ws, rr, 6, f'=IF(C{rr}="","",SUM($C${r0}:C{rr}))', ca[i]).number_format = cnf
+        _formula(ws, rr, 7, f'=IF(F{rr}="","",F{rr}/E{rr}*100)', (ca[i] / cp[i] * 100 if ca[i] is not None and cp[i] else None)).number_format = "0.0"
+        for c in (2, 3):
+            ws.cell(rr, c).number_format = nf
+    # 연간 계획(입력이 없으면 계획 합계)
+    ac = 9
+    ws.cell(T0, ac, "연간 계획").font = Font(name=FONT, bold=True)
+    if annual is not None and abs(float(annual) - float(cp[-1] or 0)) > 1e-9:
+        ws.cell(T0 + 1, ac, annual).number_format = cnf
+    else:
+        _formula(ws, T0 + 1, ac, f"=SUM(B{r0}:B{r1})", cp[-1]).number_format = cnf
+    A = f"$I${T0 + 1}"
+    # 차트용 열 — 차트(K열부터 폭 18cm) 오른쪽에 둔다
+    c0 = 23
+    names = ["실적(100% 이상)", "실적(100% 미만)", "라벨 자리", "막대 위 글", "누계 계획", "누계 실적", "누계 글", "연간 대비 자리", "연간 대비 글", "계획 끝 글"]
+    for j, nm in enumerate(names):
+        cell = ws.cell(T0, c0 + j, nm)
+        cell.font = Font(name=FONT, bold=True, size=9, color="595959")
+        ws.column_dimensions[get_column_letter(c0 + j)].width = 11
+    ws.cell(T0 - 1, c0, "차트용 열(수식 — 표의 계획·실적을 고치면 따라 바뀜)").font = Font(name=FONT, size=9, color="7F7F7F")
+    L = {k: get_column_letter(c0 + j) for j, k in enumerate(["met", "miss", "hold", "btxt", "cp", "ca", "ctxt", "ahold", "atxt", "ptxt"])}
+    texts = {"btxt": [], "ctxt": [], "atxt": [], "ptxt": []}
+    tf = nf.replace("#,##0", "#,##0")
+    is_last = b == n - 1
+    for i in range(n):
+        rr = r0 + i
+        has = act[i] is not None
+        nxt = f"C{rr + 1}" if i < n - 1 else '""'
+        _formula(ws, rr, c0 + 0, f'=IF(C{rr}="",NA(),IF(C{rr}>=B{rr},C{rr},NA()))', act[i] if has and act[i] >= plan[i] else "#N/A")
+        _formula(ws, rr, c0 + 1, f'=IF(C{rr}="",NA(),IF(C{rr}<B{rr},C{rr},NA()))', act[i] if has and act[i] < plan[i] else "#N/A")
+        _formula(ws, rr, c0 + 2, f'=IF(C{rr}="",NA(),MAX(B{rr},C{rr}))', max(plan[i], act[i]) if has else "#N/A")
+        bt = f"{act[i]:,.{dec}f}\n{rate[i]:.1f}%" if has and rate[i] is not None else ""
+        _formula(ws, rr, c0 + 3, f'=IF(C{rr}="","",TEXT(C{rr},"{tf}")&CHAR(10)&TEXT(D{rr},"0.0")&"%")', bt.replace("\\n", "\n"))
+        _formula(ws, rr, c0 + 4, f"=E{rr}", cp[i])
+        _formula(ws, rr, c0 + 5, f'=IF(F{rr}="",NA(),F{rr})', ca[i] if ca[i] is not None else "#N/A")
+        cond = f'AND(F{rr}<>"",{nxt}="")'
+        ct_ = f"{ca[i]:,.{cdec}f}\n{ca[i] / cp[i] * 100:.1f}%" if (i == b and cp[i]) else ""
+        _formula(ws, rr, c0 + 6, f'=IF({cond},TEXT(F{rr},"{cnf}")&CHAR(10)&TEXT(G{rr},"0.0")&"%","")', ct_)
+        _formula(ws, rr, c0 + 7, f'=IF(AND({cond},ROW()<{r1}),F{rr},NA())', ca[i] if (i == b and not is_last) else "#N/A")
+        at = f"연간 계획 대비 {ca[i] / annual * 100:.1f}%" if (i == b and not is_last and annual) else ""
+        _formula(ws, rr, c0 + 8, f'=IF(AND({cond},ROW()<{r1}),"연간 계획 대비 "&TEXT(F{rr}/{A}*100,"0.0")&"%","")', at)
+        pt = f"{cp[i]:,.{cdec}f}" if (i == n - 1 and not is_last) else ""
+        _formula(ws, rr, c0 + 9, f'=IF(AND(ROW()={r1},F{rr}=""),TEXT(E{rr},"{cnf}"),"")', pt)
+        for k, t in (("btxt", bt), ("ctxt", ct_), ("atxt", at), ("ptxt", pt)):
+            texts[k].append(t.replace("\\n", "\n"))
+    cats = _ref(ws, 1, r0, 1, r1)
+    vmax = max([v for v in plan] + [v for v in act if v is not None])
+    lo, step = _nice(0, vmax * 1.22)
+    top = step * (int(vmax * 1.22 / step) + 1)
+    # 월별
+    bar = BarChart()
+    bar.type, bar.gapWidth = "col", 40
+    sp = Series(_ref(ws, 2, r0, 2, r1), title="월 계획")
+    _color(sp, "BFBFBF")
+    bar.series.append(sp)
+    bar.set_categories(cats)
+    bar.y_axis.scaling.min, bar.y_axis.scaling.max, bar.y_axis.majorUnit = 0, top, step
+    bar.y_axis.number_format = nf
+    bar2 = BarChart()
+    bar2.type, bar2.gapWidth, bar2.overlap = "col", 260, 100
+    for j, (nm, col) in enumerate((("월 실적(달성률 100% 이상)", "D2601A"), ("월 실적(100% 미만)", "2E5395"))):
+        s_ = Series(_ref(ws, c0 + j, r0, c0 + j, r1), title=nm)
+        _color(s_, col)
+        bar2.series.append(s_)
+    hold = Series(_ref(ws, c0 + 2, r0, c0 + 2, r1), title=" ")  # 이름 비움 — 웹 Excel은 범례 항목 삭제를 따르지 않는다
+    hold.graphicalProperties.noFill = True
+    hold.graphicalProperties.line.noFill = True
+    hold.dLbls = DataLabelList()
+    hold.dLbls.showVal = False
+    hold.dLbls.showSerName = hold.dLbls.showCatName = hold.dLbls.showLegendKey = hold.dLbls.showPercent = False
+    hold.dLbls.position = "outEnd"
+    bar2.series.append(hold)
+    bar2.set_categories(cats)
+    bar2.y_axis.axId = 200
+    bar2.y_axis.crosses = "max"
+    bar2.y_axis.scaling.min, bar2.y_axis.scaling.max, bar2.y_axis.majorUnit = 0, top, step
+    bar2.y_axis.delete = True
+    bar2.y_axis.majorGridlines = None
+    bar += bar2
+    _style_chart(bar, "월별 계획 대비 실적", w=18, h=9)
+    from openpyxl.chart.legend import LegendEntry
+    bar.legend.legendEntry = [LegendEntry(idx=3, delete=True)]  # 투명 '라벨 자리'는 범례에서 뺀다
+    # 누계
+    clo, cstep = _nice(0, max([v for v in cp] + [v for v in ca if v is not None]) * 1.22)
+    ctop = cstep * (int(max([v for v in cp] + [v for v in ca if v is not None]) * 1.22 / cstep) + 1)
+    ln = LineChart()
+    s_cp = Series(_ref(ws, c0 + 4, r0, c0 + 4, r1), title="누계 계획")
+    s_cp.graphicalProperties.line.solidFill = "7F7F7F"
+    s_cp.graphicalProperties.line.width = 19050
+    s_cp.graphicalProperties.line.prstDash = "sysDot"
+    s_cp.marker = Marker(symbol="none")
+    s_cp.smooth = False
+    s_ca = Series(_ref(ws, c0 + 5, r0, c0 + 5, r1), title="누계 실적")
+    s_ca.graphicalProperties.line.solidFill = "2E5395"
+    s_ca.graphicalProperties.line.width = 25400
+    s_ca.marker = Marker(symbol="circle", size=5)
+    s_ca.marker.graphicalProperties.solidFill = "2E5395"
+    s_ca.marker.graphicalProperties.line.solidFill = "2E5395"
+    s_ca.smooth = False
+    s_an = Series(_ref(ws, c0 + 7, r0, c0 + 7, r1), title="  ")
+    s_an.graphicalProperties.line.noFill = True
+    s_an.marker = Marker(symbol="none")
+    s_an.smooth = False
+    for s_ in (s_cp, s_ca, s_an):
+        s_.dLbls = DataLabelList()
+        s_.dLbls.showVal = False
+        s_.dLbls.showSerName = s_.dLbls.showCatName = s_.dLbls.showLegendKey = s_.dLbls.showPercent = False
+        s_.dLbls.position = "b" if s_ is s_an else "t"
+        ln.series.append(s_)
+    ln.set_categories(cats)
+    ln.y_axis.scaling.min, ln.y_axis.scaling.max, ln.y_axis.majorUnit = 0, ctop, cstep
+    ln.y_axis.number_format = cnf
+    _style_chart(ln, "누계 계획 대비 실적", w=18, h=9)
+    ln.legend.legendEntry = [LegendEntry(idx=2, delete=True)]
+    rl = ws.parent.__dict__.setdefault("_range_labels", [])
+    def ref(col):
+        return f"'{ws.title}'!${col}${r0}:${col}${r1}"
+    rl.append({"sheet": ws.title, "series": " ", "ref": ref(L["btxt"]), "texts": texts["btxt"], "pos": "outEnd", "color": "262626", "size": 800})
+    rl.append({"sheet": ws.title, "series": "누계 실적", "ref": ref(L["ctxt"]), "texts": texts["ctxt"], "pos": "t", "color": "2E5395", "size": 850})
+    rl.append({"sheet": ws.title, "series": "  ", "ref": ref(L["atxt"]), "texts": texts["atxt"], "pos": "b", "color": "7F7F7F", "size": 800})
+    rl.append({"sheet": ws.title, "series": "누계 계획", "ref": ref(L["ptxt"]), "texts": texts["ptxt"], "pos": "t", "color": "7F7F7F", "size": 850})
+    return [bar, ln], 11
+
+
+SPECIAL = {"plan_actual": _plan_actual_x, "change_from_baseline": _cfb, "ae_comparison": _ae, "kpi_tiles": _kpi_x, "km": _km_x, "marimekko": _mekko_x, "violin": _violin_x}
 SPECIAL_NOTES = {"marimekko": "엑셀에는 마리메코가 없어 누적 영역(날짜축 기법)으로 흉내 냈습니다 — 오른쪽 표의 폭·구성비를 고치면 바뀝니다.",
                  "violin": "엑셀에는 바이올린이 없어 윤곽선을 산점도 선으로 그렸습니다(밀도는 계산값 — 원자료를 고쳐도 다시 계산되지 않습니다).",
                  "km": "생존곡선은 카플란-마이어 계산값입니다 — 원자료(왼쪽 표)를 고쳐도 다시 계산되지 않습니다.",
-                 "kpi_tiles": "지표 값은 왼쪽 표, 추이는 작은 꺾은선 차트로 넣었습니다."}
+                 "kpi_tiles": "지표 값은 왼쪽 표, 추이는 작은 꺾은선 차트로 넣었습니다.",
+                 "plan_actual": "달성률·누계는 수식입니다 — 계획·실적(B·C열)을 고치면 표·막대 색(100% 이상 주황)·막대 위 글·누계 선이 따라 바뀝니다. 기준월은 실적이 있는 마지막 달입니다."}
 
 
 NATIVE_CATEGORY = {"line", "line_marker", "bar_stacked_total", "line_percent", "step_line", "area", "area_stacked", "area_percent", "line_band", "bar",
