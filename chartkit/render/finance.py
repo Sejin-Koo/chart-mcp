@@ -309,4 +309,7 @@ def draw(ct: str, args: dict, o: dict) -> Result:
         return _kpi(args, o)
     if ct == "progress":
         return _progress(args, o)
+    if ct == "plan_actual":
+        from .plan_actual import draw_plan_actual
+        return draw_plan_actual(args, o)
     raise ValueError(ct)

@@ -1,4 +1,4 @@
-"""chart-mcp — 보고서 차트 75종 MCP 서버(Vercel 파이썬 함수, ASGI).
+"""chart-mcp — 보고서 차트 76종 MCP 서버(Vercel 파이썬 함수, ASGI).
 
 - 전송: Streamable HTTP의 JSON 응답(POST /api/mcp). 무상태 — 세션을 두지 않는다.
 - 게이트: ?k=<게이트키>. MCP_GATE_KEYS(쉼표 구분), MCP_GATE_MODE=enforce|observe (sys-mcp-gatekey).
@@ -26,13 +26,13 @@ from chartkit.core import setup_fonts  # noqa: E402
 from chartkit.excel import build as excel_build, finish as excel_finish  # noqa: E402
 from chartkit.errors import ChartInputError  # noqa: E402
 
-SERVER = {"name": "chart-mcp", "version": "1.7.4"}
+SERVER = {"name": "chart-mcp", "version": "1.8.0"}
 SUPPORTED = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"]
 GATE_KEYS = [k.strip() for k in os.environ.get("MCP_GATE_KEYS", "").split(",") if k.strip()]
 GATE_MODE = os.environ.get("MCP_GATE_MODE", "observe")
 
 INSTRUCTIONS = (
-    "보고서용 차트 75종을 그리는 서버입니다(맑은 고딕, 계정 보고서 색 규칙). "
+    "보고서용 차트 76종을 그리는 서버입니다(맑은 고딕, 계정 보고서 색 규칙). 월별 매출 등 계획(목표) 대비 실적은 P-01(월별 겹친 막대 + 누계 꺾은선, 기준월 자동)이 보고 기본 형식입니다. "
     "list_chart_types로 코드(예: R-05)와 예시 입력을 확인한 뒤 draw_chart에 type·data를 넣어 부르세요. "
     "기본 그래프(막대·가로 막대·누적·꺾은선·영역·원·도넛·혼합·양쪽 가로 막대)도 이 서버가 그립니다 — 계정 Word 그래프 코드 사본(acct_basic)이 들어 있어 "
     "업무 에이전트는 중계 서버(chart_draw)를 거쳐 이 서버로 그립니다. "
@@ -51,7 +51,7 @@ EXTRA_TYPES = [
 TOOLS = [
     {
         "name": "list_chart_types",
-        "description": "그릴 수 있는 차트 75종 목록(코드·chart_type·이름·용도·쓰임 when·유의점 avoid·분류). 차트를 고를 때는 when(언제 쓰는지)과 avoid(이럴 때는 다른 차트 — 대안이 적혀 있음)를 보고, 75종 전체 대신 tag로 걸러 보는 편이 빠르다. code를 주면 그 차트의 예시 입력(draw_chart에 그대로 넣을 수 있는 type·data·options)을 돌려준다. tag로 거르기: 비교·추이·구성·분포·상관·흐름·계층·성과·재무·일정·지리·유통·임상·오믹스·3D.",
+        "description": "그릴 수 있는 차트 76종 목록(코드·chart_type·이름·용도·쓰임 when·유의점 avoid·분류). 차트를 고를 때는 when(언제 쓰는지)과 avoid(이럴 때는 다른 차트 — 대안이 적혀 있음)를 보고, 전체 대신 tag로 걸러 보는 편이 빠르다. code를 주면 그 차트의 예시 입력(draw_chart에 그대로 넣을 수 있는 type·data·options)을 돌려준다. tag로 거르기: 비교·추이·구성·분포·상관·흐름·계층·성과·재무·일정·지리·유통·임상·오믹스·3D.",
         "inputSchema": {"type": "object", "properties": {
             "code": {"type": "string", "description": "차트 코드(예: R-05, G-03) 또는 chart_type(예: km)"},
             "tag": {"type": "string", "description": "분류 이름으로 거르기"}}},
@@ -141,7 +141,7 @@ def call_tool(name: str, a: dict) -> dict:
             return {"content": [_text(chart_api.list_types(code=a["code"]))]}
         items = chart_api.list_types(tag=a.get("tag"))
         return {"content": [_text({"count": len(items), "types": items,
-                                   "note": ("code를 주면 예시 입력을 돌려줍니다. 이 목록은 서버 차트 75종입니다. "
+                                   "note": ("code를 주면 예시 입력을 돌려줍니다. 이 목록은 서버 차트 76종입니다. "
                                             "이 밖에 기본 그래프(막대·가로 막대·누적·꺾은선·영역·원·도넛·혼합·양쪽 가로 막대, acct_basic — 계정 Word 그래프 코드 사본)도 이 서버가 그리지만, "
                                             "업무 에이전트용으로 중계 서버가 만든 입력을 받으므로 목록에 싣지 않습니다(chart_server_status의 extra_types). "
                                             "계정 채팅은 기본 그래프를 보고서 변환기(```chart)로, 도식(흐름도·조직도·스윔레인·SWOT·2×2·로드맵 등)은 ```diagram으로 그립니다.")})]}

@@ -145,7 +145,7 @@ def put_title(fig, title, sub, o) -> None:
 
 
 def legend_top(fig, items: list[tuple[str, str, str]], title, sub, o, *, ncol: int | None = None) -> None:
-    """그림 위쪽 한 줄 범례. items=[(label, color, kind)] kind: patch|line|marker|dashed."""
+    """그림 위쪽 한 줄 범례. items=[(label, color, kind)] kind: patch|line|marker|dashed|dotted."""
     if not items:
         return
     hs = []
@@ -154,6 +154,8 @@ def legend_top(fig, items: list[tuple[str, str, str]], title, sub, o, *, ncol: i
             hs.append(Line2D([0], [0], color=c, lw=2, label=label))
         elif kind == "dashed":
             hs.append(Line2D([0], [0], color=c, lw=1.4, ls="--", label=label))
+        elif kind == "dotted":
+            hs.append(Line2D([0], [0], color=c, lw=1.6, ls=(0, (1.2, 1.6)), dash_capstyle="round", label=label))
         elif kind == "marker":
             hs.append(Line2D([0], [0], color=c, marker="o", lw=0, markersize=6, label=label))
         else:
