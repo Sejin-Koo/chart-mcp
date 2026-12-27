@@ -239,7 +239,7 @@ def draw_plan_actual(args: dict, o: dict) -> Result:
     head = ["월", "계획", "실적", "달성률(%)", "누계 계획", "누계 실적", "누계 달성률(%)"]
     rows = [[cats[i], plan[i], act[i], (round(rate[i], 1) if rate[i] is not None else None), cp[i], ca[i],
              (round(ca[i] / cp[i] * 100, 1) if (ca[i] is not None and cp[i]) else None)] for i in range(n)]
-    computed = {"base_month": cats[b], "base_index": b + 1, "months_met": met, "months_met_count": len(met), "months_with_actual": b + 1,
+    computed = {"base_month": cats[b], "base_index": b + 1, "months_met": met, "months_met_count": len(met), "months_with_actual": sum(v is not None for v in act[:b + 1]),
                 "monthly_rate": {cats[i]: round(rate[i], 1) for i in range(b + 1) if rate[i] is not None},
                 "cum_plan": cp[b], "cum_actual": ca[b], "cum_rate": round(cum_rate, 1) if cum_rate is not None else None,
                 "annual_plan": annual, "annual_rate": round(annual_rate, 1) if annual_rate is not None else None}
