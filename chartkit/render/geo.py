@@ -120,7 +120,7 @@ def draw(ct: str, args: dict, o: dict) -> Result:
     notes = []
     if ct == "choropleth":
         # 표시 단위(group): 통합 지역(전남광주 등)은 두 경계를 같은 색으로 칠하되 이름·순위·값은 한 번만 쓴다(2026-11-24 — 순위표에 광주·전남이 같은 값으로 두 줄 나오던 결함)
-        vals, unknown, rows, groups = {}, [], [], []
+        vals, unknown, rows, groups, dup = {}, [], [], [], []
         for i, r in enumerate(regs):
             r = as_dict(r, f"regions[{i}]")
             v = as_number(r.get("value"), f"regions[{i}].value")
@@ -129,6 +129,8 @@ def draw(ct: str, args: dict, o: dict) -> Result:
             if not all(n in SIDO for n in names):
                 unknown.append(raw)
                 continue
+            # 1.8.1: 같은 시·도가 두 번 들어오면(서울·서울특별시, 전남광주·광주 등) 뒤 값이 앞 값을 말없이 덮고 순위표에는 둘 다 나왔다
+            dup += [raw for n in names if n in vals][:1]
             for n in names:
                 vals[n] = v
             label = ("전남광주" if set(names) == {"광주", "전남"} else raw.replace(" ", "")) if len(names) > 1 else names[0]
@@ -136,6 +138,8 @@ def draw(ct: str, args: dict, o: dict) -> Result:
             rows.append([raw, v])
         if unknown:
             raise ChartInputError(f"시·도 이름을 알 수 없습니다: {', '.join(unknown)}", hint=f"다음 중 하나로 넣으세요: {', '.join(SIDO)}")
+        if dup:
+            raise ChartInputError(f"같은 시·도가 두 번 이상 들어왔습니다: {', '.join(dup)}", hint="시·도마다 값 하나만 넣으세요(전남광주를 넣으면 광주·전남은 따로 넣지 않습니다)")
         # 광주·전남을 따로 넣었는데 값이 똑같으면 2026-07 통합 뒤의 '전남광주' 값을 두 곳에 나눠 넣은 것으로 보고 한 표시 단위로 합친다
         # (2026-11-24 업무 에이전트 지도 실측: 순위표에 광주·전남이 81,350대로 두 줄 나옴). 끄기 options.merge_equal=false
         gj = [g for g in groups if g["members"] in (["광주"], ["전남"])]

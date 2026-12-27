@@ -136,6 +136,10 @@ def draw_plan_actual(args: dict, o: dict) -> Result:
     if late:
         notes.append(f"기준월({cats[b]}) 뒤 실적({', '.join(late)})은 그리지 않았습니다")
     act = [actual[i] if i <= b else None for i in range(n)]
+    # 1.8.1: 기준월 안에 실적이 빈 달이 있으면 누계 실적에는 0으로 들어가고 누계 계획은 그대로라 달성률이 낮게 나온다 — 말없이 그리지 않고 알린다
+    hole = [cats[i] for i in range(b + 1) if act[i] is None]
+    if hole:
+        notes.append(f"★ 기준월({cats[b]})까지 실적이 빈 달이 있습니다: {', '.join(hole)} — 누계 실적에 0으로 들어가 누계 달성률이 실제보다 낮을 수 있습니다. 실적이 0이면 0을, 아직 모르면 값을 확인해 넣으세요")
     rate = [(act[i] / plan[i] * 100 if (act[i] is not None and plan[i]) else None) for i in range(n)]
     cp = list(np.cumsum(plan))
     ca, s = [], 0.0
